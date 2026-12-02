@@ -168,7 +168,7 @@ export function createApp({ config, verifyToken, store, provider, limiter }) {
         res.writeHead(204, headers);
         res.end();
       } else if (url === '/health') {
-        if (req.method !== 'GET') fail(req, res, 'method');
+        if (req.method !== 'GET' && req.method !== 'HEAD') fail(req, res, 'method');
         else send(req, res, 200, { ok: true, ai: provider ? 'ready' : 'setup_needed' });
       } else if (url === '/chat') {
         if (req.method !== 'POST') fail(req, res, 'method');
