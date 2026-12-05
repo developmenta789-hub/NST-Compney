@@ -4,6 +4,7 @@ import { loadConfig, bootProblems } from './config.js';
 import { buildProvider } from './providers/index.js';
 import { createLimiter } from './ratelimit.js';
 import { createApp } from './app.js';
+import { createRoomStore } from './roomStore.js';
 
 const config = loadConfig(process.env);
 const problems = bootProblems(config);
@@ -23,11 +24,12 @@ try {
 
 const { initializeApp, cert } = await import('firebase-admin/app');
 const { getAuth } = await import('firebase-admin/auth');
-const { getFirestore, FieldValue } = await import('firebase-admin/firestore');
+const { getFirestore, FieldValue, Timestamp } = await import('firebase-admin/firestore');
 initializeApp({ credential: cert(key), projectId: config.firebaseProjectId });
 const db = getFirestore();
 
 const store = {
+  ...createRoomStore({ db, FieldValue, Timestamp }),
   async getSettings() {
     const d = await db.collection('settings').doc('app').get();
     return d.exists ? d.data() : null;
@@ -39,6 +41,9 @@ const store = {
   async listAgents() {
     const snap = await db.collection('agents').get();
     return snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+  },
+  async addLog(data) {
+    await db.collection('activityLogs').add({ ...data, createdAt: FieldValue.serverTimestamp() });
   },
   async createApproval(data) {
     const ref = await db.collection('approvals').add({ ...data, createdAt: FieldValue.serverTimestamp() });
@@ -76,7 +81,8 @@ const handle = createApp({
   verifyToken: (t) => getAuth().verifyIdToken(t),
   store,
   provider,
-  limiter: createLimiter({ max: 10, windowMs: 60000 })
+  limiter: createLimiter({ max: 10, windowMs: 60000 }),
+  roomLimiter: createLimiter({ max: 20, windowMs: 60000 })
 });
 
 http.createServer(handle).listen(config.port, () => {

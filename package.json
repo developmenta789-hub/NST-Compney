@@ -7,7 +7,8 @@
     "start": "node src/index.js",
     "seed:dry": "node seed/seed.js --dry-run",
     "seed": "node seed/seed.js",
-    "test": "node --test test/server.test.mjs test/providers.test.mjs test/proposals.test.mjs seed/seed.test.mjs"
+    "test": "node --test test/server.test.mjs test/providers.test.mjs test/proposals.test.mjs test/style.test.mjs test/delegate.test.mjs test/room.test.mjs test/roomRoute.test.mjs test/roomCheck.test.mjs seed/seed.test.mjs backup/backup.test.mjs",
+    "backup": "node backup/backup.js"
   },
   "dependencies": {
     "firebase-admin": "^13.0.0"

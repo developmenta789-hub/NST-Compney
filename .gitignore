@@ -19,3 +19,5 @@ firebase-debug.log
 *.log
 *.zip
 .DS_Store
+backups/
+backup-*.json

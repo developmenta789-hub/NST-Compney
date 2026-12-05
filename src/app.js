@@ -1,6 +1,11 @@
 import { errorBody } from './errors.js';
 import { validateChatBody } from './validate.js';
 import { validateProposal, checkChange, makePlan } from './proposals.js';
+import { chatWithDelegation } from './delegate.js';
+import { splitSpeak } from './style.js';
+import { roomTurn } from './room.js';
+
+const ROOM_ID = /^[A-Za-z0-9_-]{1,100}$/;
 
 const MAX_BODY = 256 * 1024;
 
@@ -34,7 +39,7 @@ function readBody(req) {
   });
 }
 
-export function createApp({ config, verifyToken, store, provider, limiter }) {
+export function createApp({ config, verifyToken, store, provider, limiter, roomLimiter }) {
   function send(req, res, status, body, extraHeaders) {
     const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...(extraHeaders || {}) };
     const origin = req.headers.origin;
@@ -105,6 +110,35 @@ export function createApp({ config, verifyToken, store, provider, limiter }) {
     return send(req, res, 200, { ok: true, status: out.status });
   }
 
+  async function room(req, res) {
+    const user = await ownerOnly(req, res);
+    if (!user) return;
+    const body = await readJson(req, res);
+    if (!body) return;
+    const b = body.value;
+    if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.chatId !== 'string' || !ROOM_ID.test(b.chatId)) return fail(req, res, 'bad_request');
+    const action = b.action === undefined ? 'turn' : b.action;
+    if (action !== 'turn' && action !== 'stop' && action !== 'more') return fail(req, res, 'bad_request');
+    let to;
+    if (b.to !== undefined) {
+      if (!Array.isArray(b.to) || b.to.length > 8 || !b.to.every((x) => typeof x === 'string' && ROOM_ID.test(x))) return fail(req, res, 'bad_request');
+      to = [...new Set(b.to)];
+    }
+    if (action !== 'stop') {
+      if (!provider) return fail(req, res, 'setup');
+      const lim = (roomLimiter || limiter).check(user.uid);
+      if (!lim.ok) return fail(req, res, 'rate_limit', { retryAfterSec: lim.retryAfterSec });
+    }
+    try {
+      const out = await roomTurn({ store, provider }, { chatId: b.chatId, action, to });
+      if (out.error) return fail(req, res, out.error, out.extra);
+      return send(req, res, 200, out);
+    } catch (err) {
+      console.error('Room error:', err && err.name ? err.name : 'unknown');
+      return fail(req, res, 'internal');
+    }
+  }
+
   async function chat(req, res) {
     const auth = req.headers.authorization || '';
     const m = /^Bearer\s+(\S+)$/.exec(auth);
@@ -143,8 +177,16 @@ export function createApp({ config, verifyToken, store, provider, limiter }) {
     if (!lim.ok) return fail(req, res, 'rate_limit', { retryAfterSec: lim.retryAfterSec });
 
     try {
-      const reply = await provider.chat({ system: agent.instructions, messages: v.messages });
-      return send(req, res, 200, { ok: true, agentId: agent.id, reply });
+      const out = await chatWithDelegation({
+        provider, store, agent, messages: v.messages,
+        withLog: (results) => (typeof store.addLog === 'function' ? store.addLog({
+          actor: 'manager', action: 'manager_delegated', targetType: 'agent', targetId: results.map((r) => r.agentId).join(',').slice(0, 100),
+          detail: results.map((r) => r.agentName + ': ' + (r.ok ? 'ho gaya' : 'fail ' + r.code) + ' - ' + r.task).join('\n').slice(0, 2000), requestedBy: 'owner'
+        }) : null)
+      });
+      const sp = splitSpeak(out.reply);
+      const replyText = sp.text !== '' ? sp.text : out.reply;
+      return send(req, res, 200, { ok: true, agentId: agent.id, reply: replyText, ...(sp.speak ? { speak: sp.speak } : {}), ...(out.delegations.length ? { delegations: out.delegations } : {}) });
     } catch (err) {
       const known = !!err && typeof err.code === 'string' && (err.code.startsWith('ai_') || err.code === 'empty_reply');
       const code = known ? err.code : 'ai_error';
@@ -173,6 +215,9 @@ export function createApp({ config, verifyToken, store, provider, limiter }) {
       } else if (url === '/chat') {
         if (req.method !== 'POST') fail(req, res, 'method');
         else await chat(req, res);
+      } else if (url === '/room/turn') {
+        if (req.method !== 'POST') fail(req, res, 'method');
+        else await room(req, res);
       } else if (url === '/proposals') {
         if (req.method !== 'POST') fail(req, res, 'method');
         else await propose(req, res);
