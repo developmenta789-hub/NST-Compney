@@ -19,6 +19,7 @@ export function kindOf(user) {
   if (t.includes('ka sawal:')) return 'ask';
   if (t.includes('ne tumhe ye kaam diya')) return 'to';
   if (t.includes('Tumne Zenox se sawal poocha')) return 'owner_answer';
+  if (t.includes('Zenox ne tumhara command Termux me chalaya')) return 'cmd_result';
   return 'owner';
 }
 
@@ -31,12 +32,14 @@ export function makeHarness({ agents = AGENTS, settings = { pauseAll: false, max
   const logs = [];
   const room = createRoomStore({ db: fake, FieldValue: fake.FieldValue, Timestamp: fake.Timestamp });
   const tasks = [];
+  const approvals = [];
   const store = {
     ...room,
     async getSettings() { return fake.peek('settings/app') || null; },
     async listAgents() { return fake.ids('agents').map((id) => ({ id, ...fake.peek('agents/' + id) })); },
     async addLog(x) { logs.push(x); },
-    async createTask(x) { tasks.push(x); }
+    async createTask(x) { tasks.push(x); },
+    async createApproval(x) { approvals.push(x); return 'ap' + approvals.length; }
   };
   const calls = [];
   const provider = {
@@ -53,7 +56,7 @@ export function makeHarness({ agents = AGENTS, settings = { pauseAll: false, max
   const now = () => { clock.t += 1000; return clock.t; };
   let seq = 0;
   const h = {
-    fake, store, provider, calls, logs, tasks, clock,
+    fake, store, provider, calls, logs, tasks, approvals, clock,
     owner(text) {
       clock.t += 1000;
       const id = 'o' + (++seq);

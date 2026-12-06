@@ -61,6 +61,10 @@ export function createFakeDb() {
         };
         return q;
       },
+      where(field, op, val) {
+        if (op !== '==') throw new Error('fakeDb: sirf == chalta hai');
+        return { async get() { return { docs: children().filter((k) => data.get(k)[field] === val).map(snap) }; } };
+      },
       async get() { return { docs: children().map(snap) }; },
       async add(v) { const r = this.doc(); put(r.path, v, 'set'); return r; }
     };

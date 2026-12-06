@@ -11,6 +11,8 @@ export function loadConfig(env) {
     port: Number.isInteger(port) && port > 0 && port < 65536 ? port : 10000,
     aiProvider: clean(env.AI_PROVIDER).toLowerCase(),
     aiModel: clean(env.AI_MODEL),
+    // AI ka ek jawab kitni der tak (ms). Default 60 sec, 10-120 sec ke beech. Render env: AI_TIMEOUT_MS
+    aiTimeoutMs: Math.min(120000, Math.max(10000, Number(clean(env.AI_TIMEOUT_MS)) || 60000)),
     aiApiKey: clean(env.AI_API_KEY),
     ownerUid: clean(env.OWNER_UID),
     firebaseProjectId: clean(env.FIREBASE_PROJECT_ID),

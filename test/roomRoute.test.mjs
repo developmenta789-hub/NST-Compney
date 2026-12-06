@@ -4,6 +4,7 @@ import http from 'node:http';
 import { createApp } from '../src/app.js';
 import { createLimiter } from '../src/ratelimit.js';
 import { makeHarness } from './roomHarness.mjs';
+import { dayKey } from '../src/room.js';
 
 const OWNER = 'owner-uid';
 
@@ -64,7 +65,7 @@ test('route: chat nahi 404, agent off 409, pause 423, day limit 429', async () =
   const p = await post(s.base, { chatId: 'c1' });
   assert.equal(p.status, 423);
   assert.equal(p.json.code, 'paused');
-  s.h.setSettings({ pauseAll: false, dailyAiBudget: 1, aiCallsDay: '2026-12-05', aiCallsToday: 1 });
+  s.h.setSettings({ pauseAll: false, dailyAiBudget: 1, aiCallsDay: dayKey(Date.now()), aiCallsToday: 1 });
   const d = await post(s.base, { chatId: 'c1' });
   assert.equal(d.status, 429);
   assert.equal(d.json.code, 'day_limit');

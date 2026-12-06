@@ -7,7 +7,7 @@
     "start": "node src/index.js",
     "seed:dry": "node seed/seed.js --dry-run",
     "seed": "node seed/seed.js",
-    "test": "node --test test/server.test.mjs test/providers.test.mjs test/proposals.test.mjs test/style.test.mjs test/delegate.test.mjs test/room.test.mjs test/roomRoute.test.mjs test/roomCheck.test.mjs seed/seed.test.mjs backup/backup.test.mjs",
+    "test": "node --test test/server.test.mjs test/providers.test.mjs test/proposals.test.mjs test/style.test.mjs test/delegate.test.mjs test/room.test.mjs test/roomRoute.test.mjs test/roomCheck.test.mjs test/terminalPolicy.test.mjs test/roomTerminal.test.mjs test/terminalJobs.test.mjs test/terminalRoute.test.mjs seed/seed.test.mjs backup/backup.test.mjs",
     "backup": "node backup/backup.js"
   },
   "dependencies": {

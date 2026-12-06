@@ -66,7 +66,7 @@ export async function main(env, argv, log) {
     last = r.json;
     for (const x of r.json.messages || []) {
       const to2 = Array.isArray(x.to) && x.to.length ? ' -> ' + x.to.join(',') : '';
-      log('  [' + x.kind + '] ' + x.from + to2 + ': ' + String(x.text).replace(/\s+/g, ' ').slice(0, 300) + (x.speak ? '  (bolega: ' + String(x.speak).slice(0, 80) + ')' : ''));
+      log('  [' + x.kind + (x.cmdColor ? ':' + x.cmdColor : '') + '] ' + x.from + to2 + ': ' + String(x.text).replace(/\s+/g, ' ').slice(0, 300) + (x.speak ? '  (bolega: ' + String(x.speak).slice(0, 80) + ')' : ''));
     }
     log('  -- turn ' + (i + 1) + ': status=' + r.json.status + ', calls ' + r.json.aiCalls + '/' + r.json.maxCalls + (r.json.daily ? ', aaj ' + r.json.daily.used + '/' + r.json.daily.limit : ''));
     if (!r.json.next) break;

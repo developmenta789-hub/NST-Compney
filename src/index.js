@@ -58,11 +58,13 @@ const store = {
       const agentsSnap = await tx.get(db.collection('agents'));
       const settingsSnap = await tx.get(db.collection('settings').doc('app'));
       const agents = agentsSnap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      const plan = makePlan(approval, agents, settingsSnap.exists ? settingsSnap.data() : null, decision);
+      const plan = makePlan(approval, agents, settingsSnap.exists ? settingsSnap.data() : null, decision, Date.now(), approvalId);
       if (plan.error) return { error: plan.error };
       const now = FieldValue.serverTimestamp();
       if (plan.change && plan.change.kind === 'create') {
         tx.set(db.collection('agents').doc(plan.change.id), { ...plan.change.data, createdAt: now, updatedAt: now });
+      } else if (plan.change && plan.change.kind === 'set_terminal') {
+        tx.update(db.collection('agents').doc(plan.change.id), { terminal: plan.change.terminal === null ? FieldValue.delete() : plan.change.terminal, updatedAt: now });
       } else if (plan.change) {
         tx.update(db.collection('agents').doc(plan.change.id), { enabled: plan.change.enabled, updatedAt: now });
       }

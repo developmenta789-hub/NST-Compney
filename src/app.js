@@ -1,9 +1,11 @@
 import { errorBody } from './errors.js';
 import { validateChatBody } from './validate.js';
-import { validateProposal, checkChange, makePlan } from './proposals.js';
+import { validateProposal, checkChange, makePlan, proposalMeta } from './proposals.js';
 import { chatWithDelegation } from './delegate.js';
 import { splitSpeak } from './style.js';
 import { roomTurn } from './room.js';
+import { checkStart, busyJob, OUTCOMES } from './terminalJobs.js';
+import { redactSecrets } from './terminalPolicy.js';
 
 const ROOM_ID = /^[A-Za-z0-9_-]{1,100}$/;
 
@@ -39,7 +41,7 @@ function readBody(req) {
   });
 }
 
-export function createApp({ config, verifyToken, store, provider, limiter, roomLimiter }) {
+export function createApp({ config, verifyToken, store, provider, limiter, roomLimiter, now = Date.now }) {
   function send(req, res, status, body, extraHeaders) {
     const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...(extraHeaders || {}) };
     const origin = req.headers.origin;
@@ -92,8 +94,7 @@ export function createApp({ config, verifyToken, store, provider, limiter, roomL
     const r = checkChange(v.type, v.payload, await store.listAgents(), await store.getSettings());
     if (r.error) return fail(req, res, r.error);
     const id = await store.createApproval({
-      type: v.type, title: v.title, reason: v.reason, risk: 'medium',
-      rollback: v.type === 'create_agent' ? 'Agent ko OFF kar do (delete nahi hota).' : 'Agent ko wapas ON/OFF kar do.',
+      type: v.type, title: v.title, reason: v.reason, ...proposalMeta(v.type),
       cost: 'Free', payload: v.payload, status: 'pending', requestedBy: 'manager'
     });
     return send(req, res, 200, { ok: true, approvalId: id });
@@ -124,19 +125,68 @@ export function createApp({ config, verifyToken, store, provider, limiter, roomL
       if (!Array.isArray(b.to) || b.to.length > 8 || !b.to.every((x) => typeof x === 'string' && ROOM_ID.test(x))) return fail(req, res, 'bad_request');
       to = [...new Set(b.to)];
     }
+    if (b.jobId !== undefined && (typeof b.jobId !== 'string' || !ROOM_ID.test(b.jobId) || action !== 'turn')) return fail(req, res, 'bad_request');
     if (action !== 'stop') {
       if (!provider) return fail(req, res, 'setup');
       const lim = (roomLimiter || limiter).check(user.uid);
       if (!lim.ok) return fail(req, res, 'rate_limit', { retryAfterSec: lim.retryAfterSec });
     }
     try {
-      const out = await roomTurn({ store, provider }, { chatId: b.chatId, action, to });
+      const out = await roomTurn({ store, provider }, { chatId: b.chatId, action, to, ...(b.jobId !== undefined ? { jobId: b.jobId } : {}) });
       if (out.error) return fail(req, res, out.error, out.extra);
       return send(req, res, 200, out);
     } catch (err) {
       console.error('Room error:', err && err.name ? err.name : 'unknown');
       return fail(req, res, 'internal');
     }
+  }
+
+  async function logTerminal(data) {
+    if (typeof store.addLog !== 'function') return;
+    try { await store.addLog(data); } catch (err) { /* log na likha jaye to kaam na ruke */ }
+  }
+
+  // T17: Zenox ne card par "Chalao" dabaya. Server dobara jaanchta hai, phir app ko argv + workdir + time-out deta hai.
+  async function terminalStart(req, res) {
+    const user = await ownerOnly(req, res);
+    if (!user) return;
+    const body = await readJson(req, res);
+    if (!body) return;
+    const b = body.value;
+    if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.jobId !== 'string' || !ROOM_ID.test(b.jobId) || (b.confirm !== undefined && typeof b.confirm !== 'boolean')) return fail(req, res, 'bad_request');
+    const lim = (roomLimiter || limiter).check(user.uid);
+    if (!lim.ok) return fail(req, res, 'rate_limit', { retryAfterSec: lim.retryAfterSec });
+    const t = now();
+    const busy = busyJob(await store.listRunningJobs(), t);
+    if (busy && busy.id !== b.jobId) return fail(req, res, 'job_busy');
+    const out = await store.startJob(b.jobId, (job, agent, settings) => checkStart({ job, agent, settings, now: t, confirm: b.confirm }));
+    if (out.error) return fail(req, res, out.error, out.extra);
+    await logTerminal({
+      actor: out.job.agentId, action: 'terminal_start', targetType: 'terminalJob', targetId: b.jobId,
+      detail: out.run.color + ': ' + redactSecrets(out.job.text).slice(0, 300), requestedBy: 'owner'
+    });
+    return send(req, res, 200, { ok: true, job: { id: b.jobId, agentId: out.job.agentId, chatId: out.job.chatId, text: out.job.text, ...out.run } });
+  }
+
+  // T17: Termux ka natija (ya mana / unreachable). Secret hatana aur 8 KB tak chhota karna yahin hota hai.
+  async function terminalResult(req, res) {
+    const user = await ownerOnly(req, res);
+    if (!user) return;
+    const body = await readJson(req, res);
+    if (!body) return;
+    const b = body.value;
+    const okStr = (v) => v === undefined || v === null || typeof v === 'string';
+    if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.jobId !== 'string' || !ROOM_ID.test(b.jobId)) return fail(req, res, 'bad_request');
+    if (typeof b.outcome !== 'string' || !OUTCOMES.includes(b.outcome) || !okStr(b.stdout) || !okStr(b.stderr)) return fail(req, res, 'bad_request');
+    if (b.exitCode !== undefined && b.exitCode !== null && (!Number.isInteger(b.exitCode) || b.exitCode < -255 || b.exitCode > 255)) return fail(req, res, 'bad_request');
+    const t = now();
+    const out = await store.finishJob(b.jobId, { outcome: b.outcome, exitCode: b.exitCode === null ? undefined : b.exitCode, stdout: b.stdout || '', stderr: b.stderr || '', now: t });
+    if (out.error) return fail(req, res, out.error);
+    await logTerminal({
+      actor: out.job.agentId, action: 'terminal_result:' + out.job.status, targetType: 'terminalJob', targetId: b.jobId,
+      detail: out.job.color + ': ' + redactSecrets(out.job.text).slice(0, 300) + (Number.isInteger(out.job.exitCode) ? ' (exit ' + out.job.exitCode + ')' : ''), requestedBy: 'owner'
+    });
+    return send(req, res, 200, { ok: true, status: out.job.status, exitCode: out.job.exitCode, agentId: out.job.agentId, messageId: out.messageId, text: out.text });
   }
 
   async function chat(req, res) {
@@ -218,6 +268,12 @@ export function createApp({ config, verifyToken, store, provider, limiter, roomL
       } else if (url === '/room/turn') {
         if (req.method !== 'POST') fail(req, res, 'method');
         else await room(req, res);
+      } else if (url === '/terminal/start') {
+        if (req.method !== 'POST') fail(req, res, 'method');
+        else await terminalStart(req, res);
+      } else if (url === '/terminal/result') {
+        if (req.method !== 'POST') fail(req, res, 'method');
+        else await terminalResult(req, res);
       } else if (url === '/proposals') {
         if (req.method !== 'POST') fail(req, res, 'method');
         else await propose(req, res);

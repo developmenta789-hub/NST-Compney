@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { createApp } from '../src/app.js';
 import { createLimiter } from '../src/ratelimit.js';
-import { validateProposal, checkChange, makePlan, clampMaxAgents } from '../src/proposals.js';
+import { validateProposal, checkChange, makePlan, clampMaxAgents, proposalMeta } from '../src/proposals.js';
 
 const OWNER = 'owner-uid';
 const core = (id) => ({ id, enabled: true, core: true });
@@ -71,6 +71,7 @@ async function start(initialAgents = seven(), settings = null) {
       const plan = mp(ap, state.agents, state.settings, decision);
       if (plan.error) return { error: plan.error };
       if (plan.change && plan.change.kind === 'create') state.agents.push({ id: plan.change.id, ...plan.change.data });
+      else if (plan.change && plan.change.kind === 'set_terminal') { const ag = state.agents.find((a) => a.id === plan.change.id); if (plan.change.terminal === null) delete ag.terminal; else ag.terminal = plan.change.terminal; }
       else if (plan.change) state.agents.find((a) => a.id === plan.change.id).enabled = plan.change.enabled;
       ap.status = plan.status;
       state.logs.push(plan.log);
@@ -163,5 +164,84 @@ test('core agent OFF ka proposal hi nahi banta; OFF aur ON approve par chalte ha
   await s.call('/approvals/decide', { approvalId: on.json.approvalId, decision: 'approve' });
   assert.equal(s.state.agents.find((a) => a.id === 'backend').enabled, true);
   assert.equal(s.state.logs.length, 2);
+  await s.close();
+});
+
+const NOW = Date.UTC(2026, 11, 6, 6, 0, 0);
+const leased = (id, until) => ({ ...worker(id), terminal: { until } });
+
+test('terminal proposal: validate, title, hours', () => {
+  const g = validateProposal({ type: 'grant_terminal', reason: 'Gradle build chahiye', payload: { agentId: 'build_deploy' } });
+  assert.equal(g.ok, true);
+  assert.deepEqual(g.payload, { agentId: 'build_deploy', hours: 24 });
+  assert.equal(g.title, 'Terminal do: build_deploy (24 ghante)');
+  assert.equal(validateProposal({ type: 'grant_terminal', reason: 'x', payload: { agentId: 'a1', hours: 72 } }).payload.hours, 72);
+  for (const hours of [0, 73, 1.5, 'abc']) assert.equal(validateProposal({ type: 'grant_terminal', reason: 'x', payload: { agentId: 'a1', hours } }).ok, false, String(hours));
+  assert.equal(validateProposal({ type: 'revoke_terminal', reason: 'Kaam khatam', payload: { agentId: 'backend' } }).title, 'Terminal wapas lo: backend');
+  assert.equal(validateProposal({ type: 'grant_terminal', reason: 'x', payload: { agentId: '../x' } }).ok, false);
+});
+
+test('checkChange grant_terminal: lease banti hai, max 2, off, already, OFF agent', () => {
+  const ag = seven();
+  const ok = checkChange('grant_terminal', { agentId: 'backend', hours: 12 }, ag, null, NOW);
+  assert.equal(ok.change.kind, 'set_terminal');
+  assert.equal(ok.change.id, 'backend');
+  assert.equal(ok.change.terminal.until, NOW + 12 * 3600000);
+  assert.equal(ok.change.terminal.hours, 12);
+  assert.equal(checkChange('grant_terminal', { agentId: 'backend' }, ag, null, NOW).change.terminal.hours, 24);
+  const two = ag.map((a) => (a.id === 'build_deploy' || a.id === 'app_builder' ? { ...a, enabled: true, terminal: { until: NOW + 1000 } } : a));
+  assert.equal(checkChange('grant_terminal', { agentId: 'backend' }, two, null, NOW).error, 'terminal_max');
+  assert.equal(checkChange('grant_terminal', { agentId: 'app_builder' }, two, null, NOW).error, 'already_leased');
+  const expired = two.map((a) => (a.id === 'app_builder' ? { ...a, terminal: { until: NOW - 1 } } : a));
+  assert.equal(checkChange('grant_terminal', { agentId: 'backend' }, expired, null, NOW).change.id, 'backend');
+  assert.equal(checkChange('grant_terminal', { agentId: 'backend' }, two, { terminalMax: 3 }, NOW).error, 'terminal_max');
+  assert.equal(checkChange('grant_terminal', { agentId: 'backend' }, ag, { terminalMax: 0 }, NOW).error, 'terminal_off');
+  assert.equal(checkChange('grant_terminal', { agentId: 'backend' }, ag, { terminalOff: true }, NOW).error, 'terminal_off');
+  assert.equal(checkChange('grant_terminal', { agentId: 'build_deploy' }, ag, null, NOW).error, 'agent_off');
+  assert.equal(checkChange('grant_terminal', { agentId: 'nope' }, ag, null, NOW).error, 'agent_missing');
+  assert.equal(checkChange('grant_terminal', { agentId: 'backend', hours: 100 }, ag, null, NOW).error, 'bad_proposal');
+  assert.equal(checkChange('grant_terminal', { agentId: 'backend' }, [leased('backend', NOW + 1), leased('x', NOW + 1)], { terminalMax: 1 }, NOW).error, 'already_leased');
+});
+
+test('checkChange revoke_terminal', () => {
+  const ag = [leased('backend', NOW + 1000), worker('checker')];
+  assert.deepEqual(checkChange('revoke_terminal', { agentId: 'backend' }, ag, null, NOW).change, { kind: 'set_terminal', id: 'backend', terminal: null });
+  assert.equal(checkChange('revoke_terminal', { agentId: 'checker' }, ag, null, NOW).error, 'no_lease');
+  assert.equal(checkChange('revoke_terminal', { agentId: 'zzz' }, ag, null, NOW).error, 'agent_missing');
+});
+
+test('makePlan terminal: approve me lease + approvalId + log, reject me change nahi, kill-switch approve ko rokta hai', () => {
+  const ap = { status: 'pending', type: 'grant_terminal', title: 'Terminal do: backend (24 ghante)', reason: 'Build', payload: { agentId: 'backend', hours: 24 }, requestedBy: 'manager' };
+  const ok = makePlan(ap, seven(), null, 'approve', NOW, 'ap7');
+  assert.equal(ok.status, 'approved');
+  assert.equal(ok.change.terminal.approvalId, 'ap7');
+  assert.equal(ok.change.terminal.until, NOW + 86400000);
+  assert.equal(ok.log.action, 'approval_approved:grant_terminal');
+  assert.equal(ok.log.targetId, 'backend');
+  const rej = makePlan(ap, seven(), null, 'reject', NOW, 'ap7');
+  assert.equal(rej.status, 'rejected');
+  assert.equal(rej.change, null);
+  assert.equal(makePlan(ap, seven(), { terminalOff: true }, 'approve', NOW, 'ap7').error, 'terminal_off');
+  assert.equal(makePlan(ap, seven(), { terminalOff: true }, 'reject', NOW, 'ap7').status, 'rejected');
+});
+
+test('proposalMeta: grant high risk, revoke low, purane jaise', () => {
+  assert.equal(proposalMeta('grant_terminal').risk, 'high');
+  assert.equal(proposalMeta('revoke_terminal').risk, 'low');
+  assert.deepEqual(proposalMeta('create_agent'), { risk: 'medium', rollback: 'Agent ko OFF kar do (delete nahi hota).' });
+  assert.deepEqual(proposalMeta('disable_agent'), { risk: 'medium', rollback: 'Agent ko wapas ON/OFF kar do.' });
+});
+
+test('/proposals route: grant_terminal approval banti hai (risk high), 3rd lease par mana', async () => {
+  const s = await start([...seven().map((a) => (a.id === 'build_deploy' ? { ...a, enabled: true } : a))]);
+  const r = await s.call('/proposals', { type: 'grant_terminal', reason: 'Build chahiye', payload: { agentId: 'build_deploy', hours: 6 } });
+  assert.equal(r.status, 200);
+  const ap = s.state.approvals[r.json.approvalId];
+  assert.equal(ap.risk, 'high');
+  assert.equal(ap.type, 'grant_terminal');
+  assert.deepEqual(ap.payload, { agentId: 'build_deploy', hours: 6 });
+  const d = await s.call('/approvals/decide', { approvalId: r.json.approvalId, decision: 'approve' });
+  assert.equal(d.status, 200);
+  assert.equal((await s.call('/proposals', { type: 'grant_terminal', reason: 'x', payload: { agentId: 'build_deploy' } })).json.code, 'already_leased');
   await s.close();
 });

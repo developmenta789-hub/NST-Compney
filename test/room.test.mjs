@@ -11,7 +11,7 @@ test('parse: sab niyam, saaf text, speak, ignored', () => {
   const r = parseMarkers([
     'Pehli line.', '@@TO backend: server banao', '  @@ASK checker :  ye theek hai?', '@@KAAM app_builder: page banao',
     '@@DONE: mera hissa ho gaya', '@@BOARD: plan tay', '@@BOARD_NEW: naya board', '@@ZENOX: kaun sa rang?',
-    '@@BOL: Server ban gaya.', '@@BOL Dusri line', '@@CMD ls -la', '@@PROPOSE grant_terminal x', '@@TO', '@@TO backend', 'Aakhri line.'
+    '@@BOL: Server ban gaya.', '@@BOL Dusri line', '@@CMD ls -la', '@@PROPOSE grant_terminal x', '@@PROPOSE grant_terminal build_deploy 12: gradle chahiye', '@@SH ls', '@@CMD', '@@TO', '@@TO backend', 'Aakhri line.'
   ].join('\n'));
   assert.equal(r.clean, 'Pehli line.\nAakhri line.');
   assert.deepEqual(r.tos.map((x) => [x.agentId, x.text, x.kaam]), [['backend', 'server banao', false], ['app_builder', 'page banao', true]]);
@@ -21,7 +21,10 @@ test('parse: sab niyam, saaf text, speak, ignored', () => {
   assert.equal(r.boardNew, 'naya board');
   assert.deepEqual(r.zenox, ['kaun sa rang?']);
   assert.equal(r.speak, 'Server ban gaya. Dusri line');
-  assert.deepEqual(r.ignored.sort(), ['CMD', 'PROPOSE', 'TO', 'TO']);
+  assert.deepEqual(r.cmds, ['ls -la']);
+  assert.deepEqual(r.proposes.map((x) => [x.type, x.payload.agentId, x.payload.hours]), [['grant_terminal', 'build_deploy', 12]]);
+  assert.equal(r.proposeErrors.length, 1);
+  assert.deepEqual(r.ignored.sort(), ['CMD', 'SH', 'TO', 'TO']);
 });
 
 test('parse: lambi value kat jati hai, khali value ignore', () => {
@@ -457,12 +460,12 @@ test('board na badle to chat doc me board nahi likha jata aur response me boardC
   assert.equal(h.chatDoc().board, undefined);
 });
 
-test('abhi supported nahi wale niyam (@@CMD, @@PROPOSE) kabhi Zenox ko nahi dikhte aur kuch nahi chalate', async () => {
-  const h = makeHarness({ replies: () => 'Dekho.\n@@CMD rm -rf ~\n@@PROPOSE grant_terminal backend 24: wajah\n@@SH ls' });
+test('abhi supported nahi wale niyam (@@FILE, @@SH) kabhi Zenox ko nahi dikhte aur kuch nahi chalate', async () => {
+  const h = makeHarness({ replies: () => 'Dekho.\n@@FILE a.txt: x\n@@SH ls' });
   h.owner('Hi');
   const r = await h.turn();
   assert.equal(r.messages[0].text, 'Dekho.');
-  assert.match(r.messages[1].text, /@@CMD, @@PROPOSE, @@SH/);
+  assert.match(r.messages[1].text, /@@FILE, @@SH/);
   assert.ok(h.msgs().every((m) => m.kind === 'guard' || !m.text.includes('@@')));
 });
 
