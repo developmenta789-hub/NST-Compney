@@ -460,12 +460,12 @@ test('board na badle to chat doc me board nahi likha jata aur response me boardC
   assert.equal(h.chatDoc().board, undefined);
 });
 
-test('abhi supported nahi wale niyam (@@FILE, @@SH) kabhi Zenox ko nahi dikhte aur kuch nahi chalate', async () => {
-  const h = makeHarness({ replies: () => 'Dekho.\n@@FILE a.txt: x\n@@SH ls' });
+test('abhi supported nahi wala niyam (@@SH) kabhi Zenox ko nahi dikhta aur kuch nahi chalata; @@FILE bina lease ke bhi nahi', async () => {
+  const h = makeHarness({ replies: () => 'Dekho.\n@@SH ls' });
   h.owner('Hi');
   const r = await h.turn();
   assert.equal(r.messages[0].text, 'Dekho.');
-  assert.match(r.messages[1].text, /@@FILE, @@SH/);
+  assert.match(r.messages[1].text, /@@SH/);
   assert.ok(h.msgs().every((m) => m.kind === 'guard' || !m.text.includes('@@')));
 });
 

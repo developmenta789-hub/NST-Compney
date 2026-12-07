@@ -5,6 +5,10 @@ export const MAX_CMD_LEN = 500;
 export const MAX_CMDS_PER_TURN = 5;
 export const MAX_CMDS_PER_RUN = 20;
 export const MAX_PROPOSALS_PER_RUN = 3;
+export const MAX_FILE_LEN = 20000;
+export const MAX_FILE_PATH = 200;
+export const MAX_FILES_PER_TURN = 3;
+export const MAX_FILES_PER_RUN = 10;
 
 const HOUR_MS = 3600000;
 const ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
@@ -128,6 +132,55 @@ export function classifyCommand(input) {
   return res('red', 'Command pehchana hua nahi (' + base.slice(0, 30) + '), isliye laal.', { argv: t });
 }
 
+// ---------- T18c: @@FILE (agent project me file likhe, Zenox ke tap par) ----------
+
+const FILE_EXT = new Set(['java', 'kt', 'kts', 'xml', 'gradle', 'properties', 'md', 'txt', 'json', 'js', 'mjs', 'cjs', 'html', 'css', 'yml', 'yaml', 'toml', 'csv', 'sh', 'py', 'c', 'h', 'cpp', 'pro', 'cfg', 'ini', 'gitignore']);
+const FILE_BARE = new Set(['readme', 'license', 'makefile', 'procfile', '.gitignore']);
+const FILE_DOT_OK = new Set(['.gitignore']);
+
+function fres(color, reason, extra) {
+  return { ok: color !== 'block', color, reason, ...(extra || {}) };
+}
+
+// @@FILE ka text: \r hatao, aakhir me ek newline. Agent ne poore text par ``` fence lagayi ho to wo hatao.
+export function normalizeFileContent(text) {
+  let s = typeof text === 'string' ? text.replace(/\r\n?/g, '\n') : '';
+  const lines = s.split('\n');
+  while (lines.length && lines[lines.length - 1].trim() === '') lines.pop();
+  while (lines.length && lines[0].trim() === '') lines.shift();
+  if (lines.length >= 2 && /^[ \t]*```[A-Za-z0-9_+-]*[ \t]*$/.test(lines[0]) && /^[ \t]*```[ \t]*$/.test(lines[lines.length - 1])) {
+    lines.shift();
+    lines.pop();
+  }
+  s = lines.join('\n');
+  return s === '' ? '' : s + '\n';
+}
+
+// Server ki jaanch: raasta project ke andar, chhupi/secret file nahi, sirf text ke type, andar secret nahi.
+// App ek aur baar (Bridge.checkFilePath) jaanchti hai, aur Termux ki script symlink se bahar jana rokti hai.
+export function classifyFile(pathIn, contentIn) {
+  const p = typeof pathIn === 'string' ? pathIn.trim() : '';
+  if (p === '') return fres('block', 'File ka naam khali hai.');
+  if (p.length > MAX_FILE_PATH) return fres('block', 'File ka raasta bahut lamba hai (max ' + MAX_FILE_PATH + ' akshar).');
+  if (!/^[A-Za-z0-9._\/-]+$/.test(p)) return fres('block', 'Raaste me sirf A-Z a-z 0-9 . _ - / chalte hain (space, quote, @ nahi).');
+  if (p.startsWith('/') || p.endsWith('/') || p.includes('//')) return fres('block', 'Raasta project ke andar ka relative hona chahiye, jaise src/Main.java.');
+  const segs = p.split('/');
+  if (segs.some((x) => x === '.' || x === '..')) return fres('block', 'project folder se bahar (..) jana mana hai.');
+  if (segs.some((x) => x.startsWith('-'))) return fres('block', 'File/folder ka naam "-" se shuru nahi ho sakta.');
+  if (segs.some((x) => x.startsWith('.') && !FILE_DOT_OK.has(x.toLowerCase()))) return fres('block', 'chhupi file ya folder (.git, .env, .nts-bak...) me likhna mana hai.');
+  if (BLOCK_NAME.test(p) || BLOCK_EXT.test(p)) return fres('block', 'secret/key wali file (' + p.slice(0, 40) + ') me likhna mana hai.');
+  const base = segs[segs.length - 1].toLowerCase();
+  const dot = base.lastIndexOf('.');
+  const ext = dot > 0 ? base.slice(dot + 1) : '';
+  if (!(FILE_BARE.has(base) || (ext !== '' && FILE_EXT.has(ext)))) return fres('block', 'is type ki file (' + (ext || base).slice(0, 12) + ') nahi likh sakte. Sirf text/code (java kt xml gradle md json js html css yml sh py...).');
+  const content = normalizeFileContent(contentIn);
+  if (content === '') return fres('block', 'File ka text khali hai.');
+  if (content.length > MAX_FILE_LEN) return fres('block', 'File bahut badi hai (' + content.length + ' akshar, max ' + MAX_FILE_LEN + '). Chhote tukdon me baanto.');
+  if (content.includes('\u0000')) return fres('block', 'File me null akshar hai.');
+  if (redactSecrets(content) !== content) return fres('block', 'File ke andar secret/key jaisa text mila, isliye nahi likhi.');
+  return fres('yellow', 'Project me file likhi jayegi. Purani file ho to badal jati hai (purani ek copy .nts-bak me).', { path: p, content, bytes: Buffer.byteLength(content, 'utf8') });
+}
+
 export function terminalMax(settings) {
   const n = settings && typeof settings.terminalMax === 'number' && Number.isFinite(settings.terminalMax) ? Math.floor(settings.terminalMax) : MAX_LEASES;
   return Math.min(MAX_LEASES, Math.max(0, n));
@@ -135,6 +188,11 @@ export function terminalMax(settings) {
 
 export function terminalOff(settings) {
   return !!settings && settings.terminalOff === true;
+}
+
+// T18a: hara (safe) command bina tap ke chale ya nahi. Default ON; settings/app.terminalAuto === false se band.
+export function autoSafeOn(settings) {
+  return !(settings && settings.terminalAuto === false);
 }
 
 export function leaseActive(agent, now) {

@@ -301,3 +301,60 @@ test('terminal routes: login, owner, method, galat body', async () => {
   assert.equal((await s.call('/terminal/result', { jobId: 'nahi-hai', outcome: 'error' })).json.code, 'job_missing');
   await s.close();
 });
+
+// ===== T18a: /terminal/start {auto:true} =====
+test('T18a route: auto:true par hara command chalta hai, log me "auto" likha', async () => {
+  const s = await start();
+  const { jobId } = await s.cmd();
+  const r = await s.call('/terminal/start', { jobId, auto: true });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.job.color, 'green');
+  assert.equal(s.h.fake.peek('terminalJobs/' + jobId).status, 'running');
+  assert.ok(s.h.logs.some((l) => l.action === 'terminal_start' && l.detail.startsWith('auto green')));
+  await s.close();
+});
+
+test('T18a route: auto:true par laal/peela command 409 auto_not_safe, job needs_tap hi rehta hai', async () => {
+  const s = await start({ replies: () => 'Hataata hu.\n@@CMD rm a.txt' });
+  const { jobId } = await s.cmd();
+  const r = await s.call('/terminal/start', { jobId, auto: true });
+  assert.equal(r.status, 409);
+  assert.equal(r.json.code, 'auto_not_safe');
+  assert.equal(s.h.fake.peek('terminalJobs/' + jobId).status, 'needs_tap');
+  // haath se Chalao (auto nahi) laal par confirm maangta hai, jaisa pehle
+  const r2 = await s.call('/terminal/start', { jobId });
+  assert.equal(r2.json.code, 'confirm_needed');
+  await s.close();
+});
+
+test('T18a route: terminalAuto=false = 409 auto_off; bina auto ke Chalao chalta hai', async () => {
+  const s = await start({ settings: { terminalAuto: false } });
+  const { jobId } = await s.cmd();
+  const r = await s.call('/terminal/start', { jobId, auto: true });
+  assert.equal(r.status, 409);
+  assert.equal(r.json.code, 'auto_off');
+  assert.equal((await s.call('/terminal/start', { jobId })).status, 200);
+  await s.close();
+});
+
+test('T18a route: auto ka type galat = 400 bad_request', async () => {
+  const s = await start();
+  const { jobId } = await s.cmd();
+  for (const bad of ['yes', 1, null, {}, []]) assert.equal((await s.call('/terminal/start', { jobId, auto: bad })).status, 400, JSON.stringify(bad));
+  assert.equal(s.h.fake.peek('terminalJobs/' + jobId).status, 'needs_tap');
+  await s.close();
+});
+
+test('T18a route: auto me bhi "ek time par ek command" (job_busy) aur Pause All', async () => {
+  const s = await start({ replies: () => 'Do.\n@@CMD ls\n@@CMD pwd' });
+  const r0 = await s.h.turn({ to: ['backend'] });
+  const ids = r0.messages.filter((m) => m.kind === 'cmd').map((m) => m.cmdJobId);
+  assert.equal(ids.length, 2);
+  assert.equal((await s.call('/terminal/start', { jobId: ids[0], auto: true })).status, 200);
+  const busy = await s.call('/terminal/start', { jobId: ids[1], auto: true });
+  assert.equal(busy.json.code, 'job_busy');
+  await s.call('/terminal/result', { jobId: ids[0], outcome: 'done', exitCode: 0, stdout: 'x' });
+  s.h.setSettings({ pauseAll: true });
+  assert.equal((await s.call('/terminal/start', { jobId: ids[1], auto: true })).status, 423);
+  await s.close();
+});

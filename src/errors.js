@@ -44,7 +44,10 @@ export const MESSAGES = {
   job_busy: ['409', 'Ek command abhi Termux me chal rahi hai. Pehle uska natija aane do.'],
   job_blocked: ['409', 'Ye command ab block hai (server ki jaanch me). Chalayi nahi jayegi.'],
   confirm_needed: ['409', 'Ye laal (khatarnak) command hai. Chetavni padhkar dobara pakka confirm karo.'],
+  auto_off: ['409', 'Auto-safe band hai (Settings). Chalao dabakar chalao.'],
+  auto_not_safe: ['409', 'Ye hara (safe) command nahi hai, apne aap nahi chalegi. Chalao dabao.'],
   run_active: ['409', 'Pehle chalta hua run ya naya message poora hone do (ya Stop karo), phir natija agent ko bhejo.'],
+  ticket_lost: ['404', 'Is kaam ka record server par nahi mila (server dobara shuru hua ho sakta hai). Chat dobara kholkar dekho.'],
   not_found: ['404', 'Ye address nahi hai.'],
   method: ['405', 'Ye method allowed nahi hai.'],
   internal: ['500', 'Server me gadbad hui. Dobara try karo.']

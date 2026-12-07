@@ -4,12 +4,14 @@ import { validateProposal, checkChange, makePlan, proposalMeta } from './proposa
 import { chatWithDelegation } from './delegate.js';
 import { splitSpeak } from './style.js';
 import { roomTurn } from './room.js';
+import { createTickets } from './turnTickets.js';
 import { checkStart, busyJob, OUTCOMES } from './terminalJobs.js';
 import { redactSecrets } from './terminalPolicy.js';
 
 const ROOM_ID = /^[A-Za-z0-9_-]{1,100}$/;
 
 const MAX_BODY = 256 * 1024;
+const POLL_MS = 2000; // app itni der me ek baar poll kare
 
 function readBody(req) {
   return new Promise((resolve) => {
@@ -41,7 +43,7 @@ function readBody(req) {
   });
 }
 
-export function createApp({ config, verifyToken, store, provider, limiter, roomLimiter, now = Date.now }) {
+export function createApp({ config, verifyToken, store, provider, limiter, roomLimiter, now = Date.now, tickets = createTickets({ now }) }) {
   function send(req, res, status, body, extraHeaders) {
     const headers = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...(extraHeaders || {}) };
     const origin = req.headers.origin;
@@ -126,19 +128,48 @@ export function createApp({ config, verifyToken, store, provider, limiter, roomL
       to = [...new Set(b.to)];
     }
     if (b.jobId !== undefined && (typeof b.jobId !== 'string' || !ROOM_ID.test(b.jobId) || action !== 'turn')) return fail(req, res, 'bad_request');
+    // T20: async:true = kaam background me, jawab me turant ticket (202). App /room/turn/status se poll karti hai.
+    if (b.async !== undefined && (typeof b.async !== 'boolean' || (b.async && action === 'stop'))) return fail(req, res, 'bad_request');
+    const useAsync = b.async === true;
     if (action !== 'stop') {
       if (!provider) return fail(req, res, 'setup');
-      const lim = (roomLimiter || limiter).check(user.uid);
-      if (!lim.ok) return fail(req, res, 'rate_limit', { retryAfterSec: lim.retryAfterSec });
+      // Chat ka ticket pehle se chal raha ho to wahi lautega: ye poll jaisa hai, nayi call nahi, limiter nahi lagta
+      if (!(useAsync && tickets.pendingFor(b.chatId))) {
+        const lim = (roomLimiter || limiter).check(user.uid);
+        if (!lim.ok) return fail(req, res, 'rate_limit', { retryAfterSec: lim.retryAfterSec });
+      }
+    }
+    const reqArg = { chatId: b.chatId, action, to, ...(b.jobId !== undefined ? { jobId: b.jobId } : {}) };
+    if (useAsync) {
+      const st = tickets.start(b.chatId, async () => {
+        const out = await roomTurn({ store, provider }, reqArg);
+        return out.error ? errorBody(out.error, out.extra) : { status: 200, body: out };
+      }, errorBody('internal'));
+      return send(req, res, 202, { ok: true, pending: true, ticket: st.ticket, resumed: st.resumed, pollMs: POLL_MS });
     }
     try {
-      const out = await roomTurn({ store, provider }, { chatId: b.chatId, action, to, ...(b.jobId !== undefined ? { jobId: b.jobId } : {}) });
+      const out = await roomTurn({ store, provider }, reqArg);
       if (out.error) return fail(req, res, out.error, out.extra);
       return send(req, res, 200, out);
     } catch (err) {
       console.error('Room error:', err && err.name ? err.name : 'unknown');
       return fail(req, res, 'internal');
     }
+  }
+
+  // T20: background turn ka haal. Chalta ho to 202 {pending}, khatam ho to wahi jawab (status + body) jo seedhi call deti.
+  async function roomStatus(req, res) {
+    const user = await ownerOnly(req, res);
+    if (!user) return;
+    const body = await readJson(req, res);
+    if (!body) return;
+    const b = body.value;
+    if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.chatId !== 'string' || !ROOM_ID.test(b.chatId) || typeof b.ticket !== 'string' || !ROOM_ID.test(b.ticket)) return fail(req, res, 'bad_request');
+    const r = tickets.get(b.ticket, b.chatId, errorBody('ai_timeout'));
+    if (!r) return fail(req, res, 'ticket_lost');
+    if (!r.done) return send(req, res, 202, { ok: true, pending: true, ticket: b.ticket, elapsedSec: Math.floor(r.elapsedMs / 1000), pollMs: POLL_MS });
+    const headers = r.result.body && r.result.body.retryAfterSec ? { 'retry-after': String(r.result.body.retryAfterSec) } : undefined;
+    return send(req, res, r.result.status, r.result.body, headers);
   }
 
   async function logTerminal(data) {
@@ -153,17 +184,17 @@ export function createApp({ config, verifyToken, store, provider, limiter, roomL
     const body = await readJson(req, res);
     if (!body) return;
     const b = body.value;
-    if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.jobId !== 'string' || !ROOM_ID.test(b.jobId) || (b.confirm !== undefined && typeof b.confirm !== 'boolean')) return fail(req, res, 'bad_request');
+    if (!b || typeof b !== 'object' || Array.isArray(b) || typeof b.jobId !== 'string' || !ROOM_ID.test(b.jobId) || (b.confirm !== undefined && typeof b.confirm !== 'boolean') || (b.auto !== undefined && typeof b.auto !== 'boolean')) return fail(req, res, 'bad_request');
     const lim = (roomLimiter || limiter).check(user.uid);
     if (!lim.ok) return fail(req, res, 'rate_limit', { retryAfterSec: lim.retryAfterSec });
     const t = now();
     const busy = busyJob(await store.listRunningJobs(), t);
     if (busy && busy.id !== b.jobId) return fail(req, res, 'job_busy');
-    const out = await store.startJob(b.jobId, (job, agent, settings) => checkStart({ job, agent, settings, now: t, confirm: b.confirm }));
+    const out = await store.startJob(b.jobId, (job, agent, settings) => checkStart({ job, agent, settings, now: t, confirm: b.confirm, auto: b.auto }));
     if (out.error) return fail(req, res, out.error, out.extra);
     await logTerminal({
       actor: out.job.agentId, action: 'terminal_start', targetType: 'terminalJob', targetId: b.jobId,
-      detail: out.run.color + ': ' + redactSecrets(out.job.text).slice(0, 300), requestedBy: 'owner'
+      detail: (b.auto === true ? 'auto ' : '') + out.run.color + ': ' + redactSecrets(out.job.text).slice(0, 300), requestedBy: 'owner'
     });
     return send(req, res, 200, { ok: true, job: { id: b.jobId, agentId: out.job.agentId, chatId: out.job.chatId, text: out.job.text, ...out.run } });
   }
@@ -268,6 +299,9 @@ export function createApp({ config, verifyToken, store, provider, limiter, roomL
       } else if (url === '/room/turn') {
         if (req.method !== 'POST') fail(req, res, 'method');
         else await room(req, res);
+      } else if (url === '/room/turn/status') {
+        if (req.method !== 'POST') fail(req, res, 'method');
+        else await roomStatus(req, res);
       } else if (url === '/terminal/start') {
         if (req.method !== 'POST') fail(req, res, 'method');
         else await terminalStart(req, res);

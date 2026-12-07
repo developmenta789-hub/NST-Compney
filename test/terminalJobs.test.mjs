@@ -152,3 +152,43 @@ test('jobResultText: natija ka label, exit code, khali output', () => {
   assert.match(jobResultText({ text: 'ls', status: 'denied' }), /Zenox ne mana kar diya/);
   assert.match(jobResultText({ text: 'ls', status: 'timeout' }), /time-out/);
 });
+
+// ===== T18a: auto (bina tap) sirf hara =====
+test('checkStart auto: hara chalta hai (default ON, settings khali/null)', () => {
+  for (const settings of [{}, null, undefined, { terminalAuto: true }]) {
+    const r = checkStart({ job: job('ls src'), agent, settings, now: NOW, auto: true });
+    assert.equal(r.ok, true);
+    assert.equal(r.run.color, 'green');
+  }
+});
+
+test('checkStart auto: peela / laal / agent ka dabaya rang auto me nahi chalte', () => {
+  assert.equal(checkStart({ job: job('gradle assembleDebug', { color: 'yellow', long: true }), agent, settings: {}, now: NOW, auto: true }).error, 'auto_not_safe');
+  assert.equal(checkStart({ job: job('rm a.txt', { color: 'red' }), agent, settings: {}, now: NOW, auto: true }).error, 'auto_not_safe');
+  assert.equal(checkStart({ job: job('git status', { color: 'yellow' }), agent, settings: {}, now: NOW, auto: true }).error, 'auto_not_safe', 'job me rang peela tha to server ka rang bhi sakht hi rehta hai');
+  // job me galat se "green" likha ho par command laal hai: server dobara classify karta hai
+  assert.equal(checkStart({ job: job('rm a.txt', { color: 'green' }), agent, settings: {}, now: NOW, auto: true }).error, 'auto_not_safe');
+  assert.equal(checkStart({ job: job('npm install', { color: 'green' }), agent, settings: {}, now: NOW, auto: true }).error, 'auto_not_safe');
+});
+
+test('checkStart auto: band switch (terminalAuto=false) = auto_off, par haath se Chalao chalta hai', () => {
+  assert.equal(checkStart({ job: job('ls'), agent, settings: { terminalAuto: false }, now: NOW, auto: true }).error, 'auto_off');
+  assert.equal(checkStart({ job: job('ls'), agent, settings: { terminalAuto: false }, now: NOW }).ok, true);
+  assert.equal(checkStart({ job: job('ls'), agent, settings: { terminalAuto: false }, now: NOW, auto: false }).ok, true);
+});
+
+test('checkStart auto: baaki saari rok pehle jaisi (pause, terminal band, lease, expiry, state, block)', () => {
+  const a = (extra, o = {}) => checkStart({ job: job('ls', o.job), agent: o.agent === undefined ? agent : o.agent, settings: extra, now: o.now || NOW, auto: true });
+  assert.equal(a({ pauseAll: true }).error, 'paused');
+  assert.equal(a({ terminalOff: true }).error, 'terminal_off');
+  assert.equal(a({}, { agent: { ...agent, terminal: { until: NOW - 1, hours: 24 } } }).error, 'no_lease');
+  assert.equal(a({}, { agent: { ...agent, enabled: false } }).error, 'agent_off');
+  assert.equal(a({}, { now: NOW + 5000 }).error, 'job_expired');
+  assert.equal(a({}, { job: { status: 'running' } }).error, 'job_state');
+  assert.equal(a({}, { job: { text: 'ls; rm -rf /' } }).error, 'job_blocked');
+});
+
+test('checkStart auto: auto_not_safe job ki halat nahi badalta (patch nahi)', () => {
+  const r = checkStart({ job: job('rm a.txt', { color: 'red' }), agent, settings: {}, now: NOW, auto: true });
+  assert.equal(r.patch, undefined);
+});

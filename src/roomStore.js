@@ -8,6 +8,7 @@ function msgDoc(m, runId, ts, ms, jobId) {
   if (Array.isArray(m.to) && m.to.length) d.to = m.to;
   if (typeof m.speak === 'string' && m.speak !== '') d.speak = m.speak;
   if (typeof m.cmdColor === 'string' && m.cmdColor !== '') { d.cmdColor = m.cmdColor; d.cmdNote = typeof m.cmdNote === 'string' ? m.cmdNote : ''; d.cmdLong = m.cmdLong === true; }
+  if (typeof m.fileContent === 'string' && m.fileContent !== '' && typeof m.filePath === 'string') { d.filePath = m.filePath; d.fileContent = m.fileContent; }
   if (typeof jobId === 'string' && jobId !== '') d.cmdJobId = jobId;
   return d;
 }
